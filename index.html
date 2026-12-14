@@ -360,8 +360,8 @@ function mapPeersToSeats(){
 function canUseMicNow(){
  if(!net)return false;
  const me=pl[myI];
- if(pl.length&&me&&!me.alive)return false; // الميت مايتكلمش
- if(pl.length&&nightOn&&!$('lids').classList.contains('open'))return false; // بالليل والعيون مقفولة ممنوع الكلام
+ if(pl.length&&me&&!me.alive)return false;
+ if(pl.length&&nightOn&&!$('lids').classList.contains('open'))return false;
  return true;
 }
 function applyMicTrackState(){
@@ -426,12 +426,16 @@ async function ensureMicStream(forceRestart=false){
    srcNode.connect(micAn);
    micData=new Uint8Array(micAn.frequencyBinCount);
   }
-  // حدّث الـ stream في المكالمات الشغالة
-  voiceCalls.forEach(call=>{
+  const newTrack=micStream.getAudioTracks()[0];
+  voiceCalls.forEach((call,remoteId)=>{
    try{
-    const sender=call.peerConnection&&call.peerConnection.getSenders().find(s=>s.track&&s.track.kind==='audio');
-    const newTrack=micStream.getAudioTracks()[0];
-    if(sender&&newTrack)sender.replaceTrack(newTrack);
+    const pc=call.peerConnection;
+    const sender=pc&&pc.getSenders().find(s=>s.track&&s.track.kind==='audio');
+    if(sender&&newTrack){
+     sender.replaceTrack(newTrack).catch(()=>{});
+    }else if(pc&&newTrack&&pc.addTrack){
+     pc.addTrack(newTrack,micStream);
+    }
    }catch(e){}
   });
   applyMicTrackState();
@@ -443,40 +447,70 @@ async function ensureMicStream(forceRestart=false){
  }
 }
 async function toggleMic(){
+ unlockVoiceAudio();
  if(!canUseMicNow()&&net){sfx('click');return}
  if(!micOn){
   const s=await ensureMicStream();
   if(!s)return;
   micOn=true;
+  if(net&&net.rawPeer&&net.g&&net.g.peers){
+   net.g.peers().forEach(pr=>{if(pr.peer&&pr.peer!==net.rawPeer.id&&net.rawPeer.id<pr.peer)callPeerVoice(net.rawPeer,pr.peer)});
+  }
  }else{
   micOn=false;
  }
  applyMicTrackState();
 }
+function getVoiceGainValue(){
+ if(SET.mute)return 0;
+ const m=(SET.m??100)/100;
+ const v=(SET.vv??100)/100;
+ return clamp(v*(0.4+0.6*m),0,1.5);
+}
 function attachRemoteStream(peerId,stream){
  if(!stream)return;
  let el=voiceEls.get(peerId);
  if(!el){
-  el=document.createElement('audio');el.autoplay=true;el.playsInline=true;el.style.display='none';
+  el=document.createElement('audio');el.autoplay=true;el.playsInline=true;el.muted=true;el.style.display='none';
   document.body.appendChild(el);voiceEls.set(peerId,el);
  }
- el.srcObject=stream;
- el.volume=SET.mute?0:clamp((SET.vv??100)/100,0,1);
- el.play().catch(()=>{});
+ if(el.srcObject!==stream){el.srcObject=stream}
+ el.muted=true;
+ const tryPlay=()=>el.play().catch(()=>{});
+ tryPlay();
+ setTimeout(tryPlay,200);
+ setTimeout(tryPlay,800);
+
  try{
   if(!micCtx){const Ctx=window.AudioContext||window.webkitAudioContext;if(Ctx)micCtx=new Ctx()}
   if(micCtx){
+   if(micCtx.state==='suspended')micCtx.resume().catch(()=>{});
+   const prev=voiceAnalysers.get(peerId);
+   if(prev&&prev.srcNode){try{prev.srcNode.disconnect()}catch(e){}}
+   if(prev&&prev.gainNode){try{prev.gainNode.disconnect()}catch(e){}}
    const sNode=micCtx.createMediaStreamSource(stream);
    const an=micCtx.createAnalyser();an.fftSize=256;
+   const gNode=micCtx.createGain();
+   gNode.gain.value=getVoiceGainValue();
    sNode.connect(an);
-   voiceAnalysers.set(peerId,{an,arr:new Uint8Array(an.frequencyBinCount)});
+   sNode.connect(gNode);
+   gNode.connect(micCtx.destination);
+   voiceAnalysers.set(peerId,{an,arr:new Uint8Array(an.frequencyBinCount),srcNode:sNode,gainNode:gNode});
   }
- }catch(e){}
+ }catch(e){
+  el.muted=false;
+  el.volume=clamp(getVoiceGainValue(),0,1);
+ }
 }
 function dropVoicePeer(peerId){
  const c=voiceCalls.get(peerId);if(c){try{c.close()}catch(e){}voiceCalls.delete(peerId)}
  const el=voiceEls.get(peerId);if(el){try{el.srcObject=null;el.remove()}catch(e){}voiceEls.delete(peerId)}
- voiceAnalysers.delete(peerId);
+ const anObj=voiceAnalysers.get(peerId);
+ if(anObj){
+  if(anObj.srcNode){try{anObj.srcNode.disconnect()}catch(e){}}
+  if(anObj.gainNode){try{anObj.gainNode.disconnect()}catch(e){}}
+  voiceAnalysers.delete(peerId);
+ }
 }
 function cleanupAllVoice(){
  voiceCalls.forEach((_,id)=>dropVoicePeer(id));
@@ -484,12 +518,39 @@ function cleanupAllVoice(){
  micOn=false;pttDown=false;updateMicButtons();
 }
 function updateVoiceVolumes(){
- const v=SET.mute?0:clamp((SET.vv??100)/100,0,1);
- voiceEls.forEach(el=>el.volume=v);
+ const v=getVoiceGainValue();
+ voiceAnalysers.forEach(obj=>{
+  if(obj.gainNode&&micCtx)obj.gainNode.gain.setTargetAtTime(v,micCtx.currentTime,0.04);
+ });
+ voiceEls.forEach(el=>{
+  if(!el.muted)el.volume=clamp(v,0,1);
+ });
+}
+function getOutboundStream(){
+ if(micStream&&micStream.getAudioTracks().length)return micStream;
+ try{
+  const Ctx=window.AudioContext||window.webkitAudioContext;
+  if(Ctx){
+   const ac=new Ctx();
+   const dst=ac.createMediaStreamDestination();
+   return dst.stream;
+  }
+ }catch(e){}
+ return new MediaStream();
 }
 function callPeerVoice(peerObj,remoteId){
- if(!peerObj||!remoteId||remoteId===peerObj.id||voiceCalls.has(remoteId))return;
- const sendStream=micStream||new MediaStream();
+ if(!peerObj||!remoteId||remoteId===peerObj.id)return;
+ if(voiceCalls.has(remoteId)){
+  const existing=voiceCalls.get(remoteId);
+  if(existing&&existing.open){
+   const tr=micStream&&micStream.getAudioTracks()[0];
+   const snd=existing.peerConnection&&existing.peerConnection.getSenders().find(s=>s.track&&s.track.kind==='audio');
+   if(tr&&snd)snd.replaceTrack(tr).catch(()=>{});
+   return;
+  }
+  dropVoicePeer(remoteId);
+ }
+ const sendStream=getOutboundStream();
  try{
   const call=peerObj.call(remoteId,sendStream);
   if(!call)return;
@@ -500,7 +561,6 @@ function callPeerVoice(peerObj,remoteId){
  }catch(e){}
 }
 setInterval(()=>{
- // قياس مستوى صوت المايك المحلي في الإعدادات + تحريك الشخصية
  const gate=(SET.gate||18)/100*120;
  if(micAn&&micData){
   micAn.getByteFrequencyData(micData);
@@ -513,7 +573,6 @@ setInterval(()=>{
   const myBadge=document.querySelector('#roster .rp[data-pi="'+myI+'"]');
   if(myBadge)myBadge.classList.toggle('speaking',!!myActive);
  }
- // قياس صوت اللاعبين الآخرين لتحريك رؤوسهم وإظهار علامة الكلام
  voiceAnalysers.forEach((obj,pid)=>{
   obj.an.getByteFrequencyData(obj.arr);
   let sum=0;for(let i=0;i<obj.arr.length;i++)sum+=obj.arr[i];
@@ -738,7 +797,7 @@ function netJoin(code,host){return new Promise((res,rej)=>{
  let list={},up=null,ok=false,me='';
  const fire=()=>watch.forEach(f=>f());
  const got=(t,data,from)=>on[t]&&on[t].forEach(f=>f({data,peer:from,isMe:from===me}));
- const sync=()=>{const ids=Object.keys(list);conns.forEach(c=>c.send({k:'p',list,ids}));fire();ids.forEach(id=>{if(id!==me)callPeerVoice(peer,id)})};
+ const sync=()=>{const ids=Object.keys(list);conns.forEach(c=>c.send({k:'p',list,ids}));fire();ids.forEach(id=>{if(id!==me&&me<id)callPeerVoice(peer,id)})};
  const fail=e=>{if(!ok){clearTimeout(tm);peer.destroy();rej(e)}};
  const tm=setTimeout(()=>fail(new Error('الاتصال اتأخر، جرب تاني')),15000);
  const g={
@@ -748,22 +807,25 @@ function netJoin(code,host){return new Promise((res,rej)=>{
   async presence(pr){if(host){list[me]=pr;sync()}else up.send({k:'hi',pr})},
   async emit(t,data){if(!host){up.send({k:'m',t,data});return}
    conns.forEach((c,id)=>{if(!data.to||data.to===id)c.send({k:'m',t,data})})},
+  rawPeer:peer,
   async leave(){peer.destroy()}};
  const done=()=>{ok=true;clearTimeout(tm);res(g)};
  peer.on('error',e=>fail(new Error(e.type==='peer-unavailable'?'مفيش روم بالكود ده':e.type)));
  peer.on('disconnected',()=>{if(!peer.destroyed)peer.reconnect()});
  peer.on('call',call=>{
-  try{call.answer(micStream||new MediaStream())}catch(e){}
+  const old=voiceCalls.get(call.peer);
+  if(old&&old!==call){try{old.close()}catch(e){}}
   voiceCalls.set(call.peer,call);
   call.on('stream',st=>attachRemoteStream(call.peer,st));
   call.on('close',()=>dropVoicePeer(call.peer));
   call.on('error',()=>dropVoicePeer(call.peer));
+  try{call.answer(getOutboundStream())}catch(e){}
  });
  peer.on('open',id=>{if(ok)return;me=id;
   if(host)return done();
   up=peer.connect(hid,{reliable:true});
   up.on('open',done);
-  up.on('data',m=>{if(m.k==='p'){list=m.list;fire();(m.ids||Object.keys(list)).forEach(id=>{if(id!==me)callPeerVoice(peer,id)})}else got(m.t,m.data,hid)});
+  up.on('data',m=>{if(m.k==='p'){list=m.list;fire();(m.ids||Object.keys(list)).forEach(id=>{if(id!==me&&me<id)callPeerVoice(peer,id)})}else got(m.t,m.data,hid)});
   up.on('close',()=>{list={};fire();mm('😕 الاتصال بالهوست اتقطع')})});
  if(host)peer.on('connection',c=>{
   c.on('open',()=>{conns.set(c.peer,c);sync()});
@@ -779,7 +841,7 @@ function renderLobby(){if(!net)return;const ps=lobbyPeers(),me=ps.find(p=>p.isMe
  $('bStart').style.display=net.host?'block':'none'}
 async function enterRoom(code,host){
  if(net)return;mm('⏳ بيتصل...');
- try{const g=await netJoin(code,host);net={g,host,code,subs:[]};
+ try{const g=await netJoin(code,host);net={g,rawPeer:g.rawPeer,host,code,subs:[]};
   net.subs.push(g.on('g',m=>{if(!m.isMe&&!net.host)applyEv(m.data)}));
   net.subs.push(g.on('a',m=>{if(!net.host)return;const x=pend.get(m.data.id);if(x&&x.peer==m.peer){pend.delete(m.data.id);x.res(m.data.v)}}));
   net.subs.push(g.on('l',m=>{if(!net.host)return;const d=m.data||{},i=pl.findIndex(q=>q.h==m.peer);if(i<0||i==myI||!Number.isFinite(d.y)||!Number.isFinite(d.p))return;setLook(i,d.y,d.p);net.g.emit('g',{t:'look',i,y:pl[i].ly,p:pl[i].lp}).catch(()=>{})}));
@@ -836,7 +898,15 @@ function ambTick(){if(!AC)return;
  if(nightOn&&Math.random()<.55){const f=3900+Math.random()*500;for(let i=0;i<3;i++)tone('sine',f,f,.045,.018,gA,i*.07)}
  if(!nightOn&&pl.length&&Math.random()<.2)SFX.dawn();
  if(Math.random()<.3)noise(.04,.07,3200,1600,1.2,'bandpass',0,gA)}
-addEventListener('pointerdown',auInit);addEventListener('keydown',auInit);
+function unlockVoiceAudio(){
+ if(micCtx&&micCtx.state==='suspended')micCtx.resume().catch(()=>{});
+ updateVoiceVolumes();
+ voiceEls.forEach(el=>{
+  if(el.srcObject&&el.paused)el.play().catch(()=>{});
+ });
+}
+addEventListener('pointerdown',()=>{auInit();unlockVoiceAudio()});
+addEventListener('keydown',()=>{auInit();unlockVoiceAudio()});
 document.addEventListener('click',e=>{if(e.target.closest&&e.target.closest('button'))sfx('click')});
 // ---------- settings + pause ----------
 const saveSet=()=>{try{localStorage.setItem('mafia-set2',JSON.stringify(SET))}catch(e){}};
