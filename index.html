@@ -268,8 +268,8 @@ const ENV={d:{bg:0x2a2420,hc:0x9a8a78,h:.75,l:2.2,m:0,w:0x555a62,c:.3},n:{bg:0x0
 let env=ENV.n,camMode=0,yaw=0,pitch=-.1,orb=0,pl=[],myI=0,myPeer='L',myRole=null,net=null,sid=0,dayN=0,mx=0,my=0,uiHover=true;
 let spectating=false,phaseTimerInterval=null,discussionDeadline=0,votingDeadline=0;
 const tmp=new THREE.Color(),KK={l:0,r:0},clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
-let last=0,lastLk=0,sentY=0,sentP=0;
-function setLook(i,y,p){const q=pl[i];if(!q||!Number.isFinite(y)||!Number.isFinite(p))return;q.ly=clamp(y,-2.3,2.3);q.lp=clamp(p,-.7,.7)}
+let last=0,lastLk=0,sentY=999,sentP=999;
+function setLook(i,y,p){const q=pl[i];if(!q||!Number.isFinite(y)||!Number.isFinite(p))return;q.ly=clamp(y,-2.2,2.2);q.lp=clamp(p,-.6,.6)}
 function frame(t){const dt=Math.min(.05,(t-last)/1000||0);last=t;
  tmp.setHex(env.bg);bgc.lerp(tmp,dt*1.5);sc.fog.color.copy(bgc);tmp.setHex(env.hc);hemi.color.lerp(tmp,dt*1.5);
  hemi.intensity+=(env.h-hemi.intensity)*dt*1.5;moon.intensity+=(env.m-moon.intensity)*dt*1.5;candle.intensity+=(env.c*(1+.2*Math.sin(t*.017)+.12*Math.random())-candle.intensity)*.3;
@@ -279,9 +279,11 @@ function frame(t){const dt=Math.min(.05,(t-last)/1000||0);last=t;
  const dp=dg.attributes.position;for(let i=0;i<DN;i++){dp.array[i*3+1]+=Math.sin(t*.0004+i)*.0008;dp.array[i*3]+=Math.cos(t*.0003+i)*.0006;if(dp.array[i*3+1]>4.6)dp.array[i*3+1]=.5}dp.needsUpdate=true;
  for(const p of pl){const u=p.m&&p.m.userData;if(!u)continue;
   u.talk=Math.max(0,u.talk-dt);u.hg.position.y=.98+(u.talk?Math.abs(Math.sin(t*.012))*.06:0)+(u.dead?-.05:0)+Math.sin(t*.0015+p.i)*.004;
-  const own=p.i==myI,ty=u.dead?0:own?(camMode?0:yaw):(p.ly||0),tp=u.dead?0:own?(camMode?0:pitch+.1):(p.lp||0),kf=Math.min(1,dt*14);
-  u.hy=(u.hy||0)+(ty-(u.hy||0))*kf;u.hp=(u.hp||0)+(tp-(u.hp||0))*kf;u.hg.rotation.y=-u.hy;
-  u.nd=(u.nd||0)+((u.dead?.7:Math.sin(t*.0008+p.i)*.03)-(u.nd||0))*dt*3;u.hg.rotation.x=u.nd-u.hp*.8;
+  const own=p.i==myI,ty=u.dead?0:own?(camMode?0:yaw):(p.ly||0),tp=u.dead?0:own?(camMode?0:pitch+.1):(p.lp||0),kf=Math.min(1,dt*16);
+  u.hy=(u.hy||0)+(ty-(u.hy||0))*kf;u.hp=(u.hp||0)+(tp-(u.hp||0))*kf;
+  u.hg.rotation.y=clamp(u.hy,-2.2,2.2);
+  u.nd=(u.nd||0)+((u.dead?.7:Math.sin(t*.0008+p.i)*.03)-(u.nd||0))*dt*3;
+  u.hg.rotation.x=clamp(u.nd+u.hp*.75,-.55,.65);
   u.rig.rotation.x+=((u.dead?.75:0)-u.rig.rotation.x)*dt*3;p.m.visible=!!camMode||p.i!=myI}
  if(arrow.visible){arrow.position.y=3.05+Math.sin(t*.006)*.15;arrow.rotation.y=t*.003}
  // mouse look (no click needed): velocity based, deadzone in the middle
@@ -292,8 +294,8 @@ function frame(t){const dt=Math.min(.05,(t-last)/1000||0);last=t;
  else if(!camMode){const q=(R+.14)/R,px=Math.sin(a)*R*q,pz=Math.cos(a)*R*q,f=a+Math.PI-yaw;
   cam.position.set(px,1.62+Math.sin(t*.0012)*.01,pz);cam.lookAt(px+Math.sin(f)*10,1.62+Math.tan(pitch)*10,pz+Math.cos(f)*10)}
  else{const o=a+orb;cam.position.set(Math.sin(o)*9.5,5.2,Math.cos(o)*9.5);cam.lookAt(0,1.2,0)}
- if(pl.length&&net&&!spectating&&t-lastLk>90){const ly=camMode?0:yaw,lp=camMode?0:pitch+.1;
-  if(Math.abs(ly-sentY)>.012||Math.abs(lp-sentP)>.012){lastLk=t;sentY=ly;sentP=lp;const y=+ly.toFixed(2),p=+lp.toFixed(2);
+ if(pl.length&&net&&!spectating&&t-lastLk>75){const ly=camMode?0:yaw,lp=camMode?0:pitch+.1;
+  if(Math.abs(ly-sentY)>.01||Math.abs(lp-sentP)>.01){lastLk=t;sentY=ly;sentP=lp;const y=+ly.toFixed(2),p=+lp.toFixed(2);
    if(net.host)net.g.emit('g',{t:'look',i:myI,y,p}).catch(()=>{});else net.g.emit('l',{y,p}).catch(()=>{})}}
  ren.render(sc,cam);requestAnimationFrame(frame)}
 addEventListener('mousemove',e=>{if(document.pointerLockElement===ren.domElement){const s=SET.sens/100;if(camMode)orb+=e.movementX*.004*s;else{yaw=clamp(yaw+e.movementX*.0022*s,-2.2,2.2);pitch=clamp(pitch-e.movementY*.0022*s,-.6,.45)}return}uiHover=!!e.target.closest('#ui,.scr,button,#chip');mx=e.clientX/innerWidth*2-1;my=e.clientY/innerHeight*2-1});
@@ -302,7 +304,7 @@ gl.addEventListener('pointerdown',e=>{if(e.pointerType!='mouse')dr=[e.clientX,e.
 gl.addEventListener('pointermove',e=>{if(!dr)return;const dx=e.clientX-dr[0],dy=e.clientY-dr[1];dr=[e.clientX,e.clientY];
  const sn=SET.sens/100;if(camMode)orb-=dx*.006*sn;else{yaw=clamp(yaw-dx*.005*sn,-2,2);pitch=clamp(pitch-dy*.003*sn,-.5,.3)}});
 addEventListener('keydown',e=>{if(e.key=='ArrowLeft')KK.l=1;if(e.key=='ArrowRight')KK.r=1});addEventListener('keyup',e=>{if(e.key=='ArrowLeft')KK.l=0;if(e.key=='ArrowRight')KK.r=0});
-$('cm').onclick=()=>{camMode^=1;$('cm').textContent=camMode?'🪑':'📷';orb=0;yaw=0};
+$('cm').onclick=()=>{camMode^=1;$('cm').textContent=camMode?'🪑':'📷';orb=0;yaw=0;sentY=999};
 // ---------- UI ----------
 function log(t,c,who){const d=document.createElement('div');d.className='fl';if(who){const b=document.createElement('b');b.textContent=who+': ';d.appendChild(b)}d.appendChild(document.createTextNode(t));if(c)d.style.color=c;const f=$('feed');f.appendChild(d);while(f.children.length>6)f.firstChild.remove();setTimeout(()=>d.classList.add('old'),12000)}
 function showPhaseTimer(label,seconds){clearInterval(phaseTimerInterval);const el=$('phaseTimer'),end=Date.now()+Math.max(0,seconds)*1000;el.style.display='block';const tick=()=>{const left=Math.max(0,Math.ceil((end-Date.now())/1000));el.textContent='⏱️ '+label+' · '+left+' ث';if(left<=0){clearInterval(phaseTimerInterval);phaseTimerInterval=null;setTimeout(()=>{if(el.textContent.includes(label))el.style.display='none'},1200)}};tick();phaseTimerInterval=setInterval(tick,250)}
@@ -347,8 +349,8 @@ function applyEv(e){
 function startClient(e){
  if(sid==e.sid)return;sid=e.sid;gameCfg=normalizeGameConfig(e.cfg||DEFAULT_GAME,(e.p||[]).filter(x=>x.h).length);spectating=false;hidePhaseTimer();$('spectator').style.display='none';
  for(const p of pl)if(p.m)sc.remove(p.m);
- if(!isHost())pl=e.p.map(x=>({...x,alive:1,role:null,show:0,tag:'',m:null}));
- pl.forEach(person);myI=Math.max(0,pl.findIndex(p=>p.h==myPeer));yaw=0;pitch=-.1;orb=0;camMode=0;myRole=null;dayN=0;
+ if(!isHost())pl=e.p.map(x=>({...x,alive:1,role:null,show:0,tag:'',ly:0,lp:0,m:null}));
+ pl.forEach(person);myI=Math.max(0,pl.findIndex(p=>p.h==myPeer));yaw=0;pitch=-.1;orb=0;camMode=0;sentY=999;sentP=999;myRole=null;dayN=0;
  $('feed').innerHTML='';$('sub').textContent='';scr('');$('card').style.display='none';$('cm').style.display='block';$('pb').style.display='block';$('mt').style.display='block';$('cm').textContent='📷';$('chip').style.display='none';$('phase').style.display='none';
  roster();lids(1);const h=$('hint');h.style.display='block';setTimeout(()=>h.style.display='none',10000);env=ENV.n}
 function endClient(e){
@@ -504,7 +506,7 @@ async function hostRun(hs,cfg=DEFAULT_GAME){
  gameCfg=normalizeGameConfig(cfg,hs.length);const activeHs=hs.slice(0,gameCfg.players),hn=activeHs.length;
  const roles=shuf([...Array(gameCfg.mafia).fill('mafia'),...(gameCfg.doc?['doc']:[]),...(gameCfg.det?['det']:[]),...Array(gameCfg.players-gameCfg.mafia-gameCfg.doc-gameCfg.det).fill('cit')]);
  const seats=activeHs.map((_,k)=>Math.floor(k*gameCfg.players/hn));let b=0;const styles=['المحلل','الجريء','الحذر','المراوغ'];
- pl=roles.map((r,i)=>{const k=seats.indexOf(i);return{i,role:r,alive:1,sus:[],known:{},claimed:0,show:0,tag:'',m:null,h:k>=0?activeHs[k].h:null,name:k>=0?activeHs[k].name:NM[b++],style:rnd(styles),talks:0}});
+ pl=roles.map((r,i)=>{const k=seats.indexOf(i);return{i,role:r,alive:1,sus:[],known:{},claimed:0,show:0,tag:'',ly:0,lp:0,m:null,h:k>=0?activeHs[k].h:null,name:k>=0?activeHs[k].name:NM[b++],style:rnd(styles),talks:0}});
  pl.forEach(p=>p.sus=pl.map(()=>.2+Math.random()*.4));accN=pl.map(()=>0);claims=[];accusations=[];voteHistory=[];dayN=0;discussionDeadline=0;votingDeadline=0;
  const s=Math.random(),mates=p=>pl.filter(x=>x.role=='mafia'&&x!==p),list=pl.map(p=>({i:p.i,name:p.name,h:p.h}));
  for(let k=0;k<2;k++){bc({t:'start',sid:s,p:list,cfg:gameCfg},!k);
